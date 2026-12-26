@@ -64,63 +64,56 @@ var RequestError = class extends Error {
 };
 
 // src/clean-cache.ts
-async function getActionsGetActionsCacheList(github, ctx) {
-  const actionsGetActionsCacheListParams = {
+var targetBytes = 7 * 1024 ** 3;
+var maxCandidates = 40;
+async function listCaches(github, ctx) {
+  const params = {
     owner: ctx.repo.owner,
     repo: ctx.repo.repo,
     sort: "last_accessed_at",
     direction: "asc"
   };
-  console.log(
-    "call actions.getActionsCacheList",
-    actionsGetActionsCacheListParams
-  );
-  return await github.paginate(
+  console.log("call actions.getActionsCacheList", params);
+  const caches = await github.paginate(
     github.rest.actions.getActionsCacheList,
-    actionsGetActionsCacheListParams
+    params
   );
-}
-function getSumSize(actionsGetActionsCacheList) {
-  return actionsGetActionsCacheList.reduce(
-    (sum, size) => sum + (size.size_in_bytes ?? 0),
-    0
-  );
+  const bytesByKey = /* @__PURE__ */ new Map();
+  let totalBytes = 0;
+  for (const { key, size_in_bytes } of caches) {
+    const bytes = size_in_bytes ?? 0;
+    totalBytes += bytes;
+    if (key !== void 0) {
+      bytesByKey.set(key, (bytesByKey.get(key) ?? 0) + bytes);
+    }
+  }
+  return { caches, totalBytes, bytesByKey };
 }
 async function script(github, ctx) {
-  let actionsGetActionsCacheList = await getActionsGetActionsCacheList(github, ctx);
-  let sumSize = getSumSize(actionsGetActionsCacheList);
-  const deletedActionCacheKeys = [];
-  for (let i = 0; i < 40 && 7 * 1024 * 1024 * 1024 < sumSize; i++) {
-    const actionCache = actionsGetActionsCacheList.shift();
-    if (actionCache === void 0 || actionCache.key === void 0 || actionCache.size_in_bytes === void 0 || deletedActionCacheKeys.includes(actionCache.key)) {
+  let { caches, totalBytes, bytesByKey } = await listCaches(github, ctx);
+  const deletedKeys = /* @__PURE__ */ new Set();
+  for (let i = 0; i < maxCandidates && totalBytes > targetBytes; i++) {
+    const cache = caches.shift();
+    if (cache?.key === void 0 || cache.size_in_bytes === void 0 || deletedKeys.has(cache.key)) {
       continue;
     }
-    const actionsDeleteActionsCacheByKey = {
+    const params = {
       owner: ctx.repo.owner,
       repo: ctx.repo.repo,
-      key: actionCache.key
+      key: cache.key
     };
-    console.log(
-      "call actions.deleteActionsCacheByKey",
-      actionsDeleteActionsCacheByKey
-    );
+    console.log("call actions.deleteActionsCacheByKey", params);
     try {
-      await github.rest.actions.deleteActionsCacheByKey(
-        actionsDeleteActionsCacheByKey
-      );
-    } catch (e) {
-      if (e instanceof RequestError && e.status === 404) {
-        actionsGetActionsCacheList = await getActionsGetActionsCacheList(
-          github,
-          ctx
-        );
-        sumSize = getSumSize(actionsGetActionsCacheList);
+      await github.rest.actions.deleteActionsCacheByKey(params);
+    } catch (error) {
+      if (error instanceof RequestError && error.status === 404) {
+        ({ caches, totalBytes, bytesByKey } = await listCaches(github, ctx));
         continue;
       }
-      throw e;
+      throw error;
     }
-    deletedActionCacheKeys.push(actionCache.key);
-    sumSize -= actionCache.size_in_bytes;
+    deletedKeys.add(cache.key);
+    totalBytes -= bytesByKey.get(cache.key) ?? cache.size_in_bytes;
   }
 }
 /*! Bundled license information:

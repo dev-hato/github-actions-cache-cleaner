@@ -1,91 +1,74 @@
 import type { context } from "@actions/github";
 import type { GitHub } from "@actions/github/lib/utils";
-import type { PaginatingEndpoints } from "@octokit/plugin-paginate-rest";
-import type { RestEndpointMethodTypes } from "@octokit/plugin-rest-endpoint-methods";
 import { RequestError } from "@octokit/request-error";
 
-async function getActionsGetActionsCacheList(
+const targetBytes = 7 * 1024 ** 3;
+const maxCandidates = 40;
+
+async function listCaches(
   github: InstanceType<typeof GitHub>,
   ctx: typeof context,
-): Promise<
-  PaginatingEndpoints["GET /repos/{owner}/{repo}/actions/caches"]["response"]["data"]["actions_caches"]
-> {
-  const actionsGetActionsCacheListParams: RestEndpointMethodTypes["actions"]["getActionsCacheList"]["parameters"] =
-    {
-      owner: ctx.repo.owner,
-      repo: ctx.repo.repo,
-      sort: "last_accessed_at",
-      direction: "asc",
-    };
-  console.log(
-    "call actions.getActionsCacheList",
-    actionsGetActionsCacheListParams,
-  );
-  return await github.paginate(
-    github.rest.actions.getActionsCacheList,
-    actionsGetActionsCacheListParams,
-  );
-}
+) {
+  const params = {
+    owner: ctx.repo.owner,
+    repo: ctx.repo.repo,
+    sort: "last_accessed_at",
+    direction: "asc",
+  } as const;
 
-function getSumSize(
-  actionsGetActionsCacheList: PaginatingEndpoints["GET /repos/{owner}/{repo}/actions/caches"]["response"]["data"]["actions_caches"],
-): number {
-  return actionsGetActionsCacheList.reduce(
-    (sum: number, size): number => sum + (size.size_in_bytes ?? 0),
-    0,
+  console.log("call actions.getActionsCacheList", params);
+  const caches = await github.paginate(
+    github.rest.actions.getActionsCacheList,
+    params,
   );
+  // Deleting by key without a ref removes every cache sharing that key.
+  const bytesByKey = new Map<string, number>();
+  let totalBytes = 0;
+  for (const { key, size_in_bytes } of caches) {
+    const bytes = size_in_bytes ?? 0;
+    totalBytes += bytes;
+    if (key !== undefined) {
+      bytesByKey.set(key, (bytesByKey.get(key) ?? 0) + bytes);
+    }
+  }
+  return { caches, totalBytes, bytesByKey };
 }
 
 export async function script(
   github: InstanceType<typeof GitHub>,
   ctx: typeof context,
 ) {
-  let actionsGetActionsCacheList: PaginatingEndpoints["GET /repos/{owner}/{repo}/actions/caches"]["response"]["data"]["actions_caches"] =
-    await getActionsGetActionsCacheList(github, ctx);
-  let sumSize = getSumSize(actionsGetActionsCacheList);
-  const deletedActionCacheKeys: string[] = [];
+  let { caches, totalBytes, bytesByKey } = await listCaches(github, ctx);
+  const deletedKeys = new Set<string>();
 
-  for (let i = 0; i < 40 && 7 * 1024 * 1024 * 1024 < sumSize; i++) {
-    const actionCache = actionsGetActionsCacheList.shift();
-
+  // A skipped entry or a stale list also consumes one attempt.
+  for (let i = 0; i < maxCandidates && totalBytes > targetBytes; i++) {
+    const cache = caches.shift();
     if (
-      actionCache === undefined ||
-      actionCache.key === undefined ||
-      actionCache.size_in_bytes === undefined ||
-      deletedActionCacheKeys.includes(actionCache.key)
+      cache?.key === undefined ||
+      cache.size_in_bytes === undefined ||
+      deletedKeys.has(cache.key)
     ) {
       continue;
     }
 
-    const actionsDeleteActionsCacheByKey: RestEndpointMethodTypes["actions"]["deleteActionsCacheByKey"]["parameters"] =
-      {
-        owner: ctx.repo.owner,
-        repo: ctx.repo.repo,
-        key: actionCache.key,
-      };
-    console.log(
-      "call actions.deleteActionsCacheByKey",
-      actionsDeleteActionsCacheByKey,
-    );
-
+    const params = {
+      owner: ctx.repo.owner,
+      repo: ctx.repo.repo,
+      key: cache.key,
+    };
+    console.log("call actions.deleteActionsCacheByKey", params);
     try {
-      await github.rest.actions.deleteActionsCacheByKey(
-        actionsDeleteActionsCacheByKey,
-      );
-    } catch (e) {
-      if (e instanceof RequestError && e.status === 404) {
-        actionsGetActionsCacheList = await getActionsGetActionsCacheList(
-          github,
-          ctx,
-        );
-        sumSize = getSumSize(actionsGetActionsCacheList);
+      await github.rest.actions.deleteActionsCacheByKey(params);
+    } catch (error) {
+      if (error instanceof RequestError && error.status === 404) {
+        ({ caches, totalBytes, bytesByKey } = await listCaches(github, ctx));
         continue;
       }
-
-      throw e;
+      throw error;
     }
 
-    deletedActionCacheKeys.push(actionCache.key);
-    sumSize -= actionCache.size_in_bytes;
+    deletedKeys.add(cache.key);
+    totalBytes -= bytesByKey.get(cache.key) ?? cache.size_in_bytes;
   }
 }
