@@ -1,6 +1,5 @@
 import type { context } from "@actions/github";
 import type { GitHub } from "@actions/github/lib/utils";
-import { RequestError } from "@octokit/request-error";
 
 const targetBytes = 7 * 1024 ** 3;
 const maxCandidates = 40;
@@ -61,7 +60,8 @@ export async function script(
     try {
       await github.rest.actions.deleteActionsCacheByKey(params);
     } catch (error) {
-      if (error instanceof RequestError && error.status === 404) {
+      // github-script bundles its own RequestError, so the constructors differ.
+      if (error instanceof Error && "status" in error && error.status === 404) {
         ({ caches, totalBytes, bytesByKey } = await listCaches(github, ctx));
         continue;
       }

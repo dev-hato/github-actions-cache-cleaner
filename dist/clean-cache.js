@@ -23,47 +23,6 @@ __export(clean_cache_exports, {
   script: () => script
 });
 module.exports = __toCommonJS(clean_cache_exports);
-
-// node_modules/@octokit/request-error/dist-src/index.js
-var RequestError = class extends Error {
-  name;
-  /**
-   * http status code
-   */
-  status;
-  /**
-   * Request options that lead to the error.
-   */
-  request;
-  /**
-   * Response object if a response was received
-   */
-  response;
-  constructor(message, statusCode, options) {
-    super(message, { cause: options.cause });
-    this.name = "HttpError";
-    this.status = Number.parseInt(statusCode);
-    if (Number.isNaN(this.status)) {
-      this.status = 0;
-    }
-    if ("response" in options) {
-      this.response = options.response;
-    }
-    const requestCopy = Object.assign({}, options.request);
-    if (options.request.headers.authorization) {
-      requestCopy.headers = Object.assign({}, options.request.headers, {
-        authorization: options.request.headers.authorization.replace(
-          /(?<! ) .*$/,
-          " [REDACTED]"
-        )
-      });
-    }
-    requestCopy.url = requestCopy.url.replace(/\bclient_secret=\w+/g, "client_secret=[REDACTED]").replace(/\baccess_token=\w+/g, "access_token=[REDACTED]");
-    this.request = requestCopy;
-  }
-};
-
-// src/clean-cache.ts
 var targetBytes = 7 * 1024 ** 3;
 var maxCandidates = 40;
 async function listCaches(github, ctx) {
@@ -106,7 +65,7 @@ async function script(github, ctx) {
     try {
       await github.rest.actions.deleteActionsCacheByKey(params);
     } catch (error) {
-      if (error instanceof RequestError && error.status === 404) {
+      if (error instanceof Error && "status" in error && error.status === 404) {
         ({ caches, totalBytes, bytesByKey } = await listCaches(github, ctx));
         continue;
       }
@@ -116,8 +75,3 @@ async function script(github, ctx) {
     totalBytes -= bytesByKey.get(cache.key) ?? cache.size_in_bytes;
   }
 }
-/*! Bundled license information:
-
-@octokit/request-error/dist-src/index.js:
-  (* v8 ignore else -- @preserve -- Bug with vitest coverage where it sees an else branch that doesn't exist *)
-*/
