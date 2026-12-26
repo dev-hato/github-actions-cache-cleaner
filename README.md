@@ -15,7 +15,8 @@
 ## 使い方
 
 削除には`actions: write`が必要です。
-例で指定した`v0.0.97`は同じキーの容量を1件分しか引かないため、必要以上に削除する場合があります。
+[リリース一覧](https://github.com/dev-hato/github-actions-cache-cleaner/releases)で使うバージョンを選びます。
+`COMMIT_SHA`にはタグが指す40桁のコミットSHAを、`vX.Y.Z`にはタグ名を指定してください。
 この例では毎日21時（UTC）に実行します。手動でも実行できます。
 プッシュ時にも実行する場合は、[このリポジトリの例](.github/workflows/github-actions-cache-cleaner.yml)のように`push`を追加します。
 
@@ -32,7 +33,7 @@ jobs:
   clean:
     runs-on: ubuntu-latest
     steps:
-      - uses: dev-hato/github-actions-cache-cleaner@88d68a261462dd5f6f6632adec3fa5cf5466c865 # v0.0.97
+      - uses: dev-hato/github-actions-cache-cleaner@COMMIT_SHA # vX.Y.Z
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 ```
