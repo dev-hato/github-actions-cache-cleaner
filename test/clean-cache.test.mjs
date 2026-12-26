@@ -72,7 +72,6 @@ test("deleting one key removes its size across refs before deciding on the next 
 });
 
 function requestError(status) {
-  // github-script uses a different copy of Octokit than the action bundle.
   return new RequestError("Cache deletion failed", status, {
     request: { method: "DELETE", url: "/actions/caches", headers: {} },
   });

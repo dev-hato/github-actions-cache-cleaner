@@ -25,10 +25,9 @@ __export(clean_cache_exports, {
 module.exports = __toCommonJS(clean_cache_exports);
 var targetBytes = 7 * 1024 ** 3;
 var maxCandidates = 40;
-async function listCaches(github, ctx) {
+async function listCaches(github, repo) {
   const params = {
-    owner: ctx.repo.owner,
-    repo: ctx.repo.repo,
+    ...repo,
     sort: "last_accessed_at",
     direction: "asc"
   };
@@ -48,30 +47,30 @@ async function listCaches(github, ctx) {
   }
   return { caches, totalBytes, bytesByKey };
 }
-async function script(github, ctx) {
-  let { caches, totalBytes, bytesByKey } = await listCaches(github, ctx);
+async function script(github, { repo }) {
+  let list = await listCaches(github, repo);
   const deletedKeys = /* @__PURE__ */ new Set();
-  for (let i = 0; i < maxCandidates && totalBytes > targetBytes; i++) {
-    const cache = caches.shift();
-    if (cache?.key === void 0 || cache.size_in_bytes === void 0 || deletedKeys.has(cache.key)) {
+  for (let i = 0; i < maxCandidates && list.totalBytes > targetBytes; i++) {
+    const cache = list.caches.shift();
+    if (!cache) {
+      return;
+    }
+    const { key, size_in_bytes } = cache;
+    if (key === void 0 || size_in_bytes === void 0 || deletedKeys.has(key)) {
       continue;
     }
-    const params = {
-      owner: ctx.repo.owner,
-      repo: ctx.repo.repo,
-      key: cache.key
-    };
+    const params = { ...repo, key };
     console.log("call actions.deleteActionsCacheByKey", params);
     try {
       await github.rest.actions.deleteActionsCacheByKey(params);
     } catch (error) {
       if (error instanceof Error && "status" in error && error.status === 404) {
-        ({ caches, totalBytes, bytesByKey } = await listCaches(github, ctx));
+        list = await listCaches(github, repo);
         continue;
       }
       throw error;
     }
-    deletedKeys.add(cache.key);
-    totalBytes -= bytesByKey.get(cache.key) ?? cache.size_in_bytes;
+    deletedKeys.add(key);
+    list.totalBytes -= list.bytesByKey.get(key) ?? size_in_bytes;
   }
 }

@@ -6,11 +6,10 @@ const maxCandidates = 40;
 
 async function listCaches(
   github: InstanceType<typeof GitHub>,
-  ctx: typeof context,
+  repo: typeof context.repo,
 ) {
   const params = {
-    owner: ctx.repo.owner,
-    repo: ctx.repo.repo,
+    ...repo,
     sort: "last_accessed_at",
     direction: "asc",
   } as const;
@@ -35,40 +34,40 @@ async function listCaches(
 
 export async function script(
   github: InstanceType<typeof GitHub>,
-  ctx: typeof context,
+  { repo }: typeof context,
 ) {
-  let { caches, totalBytes, bytesByKey } = await listCaches(github, ctx);
+  let list = await listCaches(github, repo);
   const deletedKeys = new Set<string>();
 
   // A skipped entry or a stale list also consumes one attempt.
-  for (let i = 0; i < maxCandidates && totalBytes > targetBytes; i++) {
-    const cache = caches.shift();
+  for (let i = 0; i < maxCandidates && list.totalBytes > targetBytes; i++) {
+    const cache = list.caches.shift();
+    if (!cache) {
+      return;
+    }
+    const { key, size_in_bytes } = cache;
     if (
-      cache?.key === undefined ||
-      cache.size_in_bytes === undefined ||
-      deletedKeys.has(cache.key)
+      key === undefined ||
+      size_in_bytes === undefined ||
+      deletedKeys.has(key)
     ) {
       continue;
     }
 
-    const params = {
-      owner: ctx.repo.owner,
-      repo: ctx.repo.repo,
-      key: cache.key,
-    };
+    const params = { ...repo, key };
     console.log("call actions.deleteActionsCacheByKey", params);
     try {
       await github.rest.actions.deleteActionsCacheByKey(params);
     } catch (error) {
       // github-script bundles its own RequestError, so the constructors differ.
       if (error instanceof Error && "status" in error && error.status === 404) {
-        ({ caches, totalBytes, bytesByKey } = await listCaches(github, ctx));
+        list = await listCaches(github, repo);
         continue;
       }
       throw error;
     }
 
-    deletedKeys.add(cache.key);
-    totalBytes -= bytesByKey.get(cache.key) ?? cache.size_in_bytes;
+    deletedKeys.add(key);
+    list.totalBytes -= list.bytesByKey.get(key) ?? size_in_bytes;
   }
 }
