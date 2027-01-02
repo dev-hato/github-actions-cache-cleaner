@@ -23,108 +23,54 @@ __export(clean_cache_exports, {
   script: () => script
 });
 module.exports = __toCommonJS(clean_cache_exports);
-
-// node_modules/@octokit/request-error/dist-src/index.js
-var RequestError = class extends Error {
-  name;
-  /**
-   * http status code
-   */
-  status;
-  /**
-   * Request options that lead to the error.
-   */
-  request;
-  /**
-   * Response object if a response was received
-   */
-  response;
-  constructor(message, statusCode, options) {
-    super(message, { cause: options.cause });
-    this.name = "HttpError";
-    this.status = Number.parseInt(statusCode);
-    if (Number.isNaN(this.status)) {
-      this.status = 0;
-    }
-    if ("response" in options) {
-      this.response = options.response;
-    }
-    const requestCopy = Object.assign({}, options.request);
-    if (options.request.headers.authorization) {
-      requestCopy.headers = Object.assign({}, options.request.headers, {
-        authorization: options.request.headers.authorization.replace(
-          /(?<! ) .*$/,
-          " [REDACTED]"
-        )
-      });
-    }
-    requestCopy.url = requestCopy.url.replace(/\bclient_secret=\w+/g, "client_secret=[REDACTED]").replace(/\baccess_token=\w+/g, "access_token=[REDACTED]");
-    this.request = requestCopy;
-  }
-};
-
-// src/clean-cache.ts
-async function getActionsGetActionsCacheList(github, ctx) {
-  const actionsGetActionsCacheListParams = {
-    owner: ctx.repo.owner,
-    repo: ctx.repo.repo,
+var targetBytes = 7 * 1024 ** 3;
+var maxCandidates = 40;
+async function listCaches(github, repo) {
+  const params = {
+    ...repo,
     sort: "last_accessed_at",
     direction: "asc"
   };
-  console.log(
-    "call actions.getActionsCacheList",
-    actionsGetActionsCacheListParams
-  );
-  return await github.paginate(
+  console.log("call actions.getActionsCacheList", params);
+  const caches = await github.paginate(
     github.rest.actions.getActionsCacheList,
-    actionsGetActionsCacheListParams
+    params
   );
+  const bytesByKey = /* @__PURE__ */ new Map();
+  let totalBytes = 0;
+  for (const { key, size_in_bytes } of caches) {
+    const bytes = size_in_bytes ?? 0;
+    totalBytes += bytes;
+    if (key !== void 0) {
+      bytesByKey.set(key, (bytesByKey.get(key) ?? 0) + bytes);
+    }
+  }
+  return { caches, totalBytes, bytesByKey };
 }
-function getSumSize(actionsGetActionsCacheList) {
-  return actionsGetActionsCacheList.reduce(
-    (sum, size) => sum + (size.size_in_bytes ?? 0),
-    0
-  );
-}
-async function script(github, ctx) {
-  let actionsGetActionsCacheList = await getActionsGetActionsCacheList(github, ctx);
-  let sumSize = getSumSize(actionsGetActionsCacheList);
-  const deletedActionCacheKeys = [];
-  for (let i = 0; i < 40 && 7 * 1024 * 1024 * 1024 < sumSize; i++) {
-    const actionCache = actionsGetActionsCacheList.shift();
-    if (actionCache === void 0 || actionCache.key === void 0 || actionCache.size_in_bytes === void 0 || deletedActionCacheKeys.includes(actionCache.key)) {
+async function script(github, { repo }) {
+  let list = await listCaches(github, repo);
+  const deletedKeys = /* @__PURE__ */ new Set();
+  for (let i = 0; i < maxCandidates && list.totalBytes > targetBytes; i++) {
+    const cache = list.caches.shift();
+    if (!cache) {
+      return;
+    }
+    const { key, size_in_bytes } = cache;
+    if (key === void 0 || size_in_bytes === void 0 || deletedKeys.has(key)) {
       continue;
     }
-    const actionsDeleteActionsCacheByKey = {
-      owner: ctx.repo.owner,
-      repo: ctx.repo.repo,
-      key: actionCache.key
-    };
-    console.log(
-      "call actions.deleteActionsCacheByKey",
-      actionsDeleteActionsCacheByKey
-    );
+    const params = { ...repo, key };
+    console.log("call actions.deleteActionsCacheByKey", params);
     try {
-      await github.rest.actions.deleteActionsCacheByKey(
-        actionsDeleteActionsCacheByKey
-      );
-    } catch (e) {
-      if (e instanceof RequestError && e.status === 404) {
-        actionsGetActionsCacheList = await getActionsGetActionsCacheList(
-          github,
-          ctx
-        );
-        sumSize = getSumSize(actionsGetActionsCacheList);
+      await github.rest.actions.deleteActionsCacheByKey(params);
+    } catch (error) {
+      if (error instanceof Error && "status" in error && error.status === 404) {
+        list = await listCaches(github, repo);
         continue;
       }
-      throw e;
+      throw error;
     }
-    deletedActionCacheKeys.push(actionCache.key);
-    sumSize -= actionCache.size_in_bytes;
+    deletedKeys.add(key);
+    list.totalBytes -= list.bytesByKey.get(key) ?? size_in_bytes;
   }
 }
-/*! Bundled license information:
-
-@octokit/request-error/dist-src/index.js:
-  (* v8 ignore else -- @preserve -- Bug with vitest coverage where it sees an else branch that doesn't exist *)
-*/
